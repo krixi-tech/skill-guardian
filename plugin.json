@@ -1,0 +1,21 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "skill-guardian",
+  "version": "0.1.0",
+  "description": "Pre-install supply-chain auditor and local compromise triage plugin for AI agent skills and MCP servers (Cursor, Claude Code, Grok Bot).",
+  "author": {
+    "name": "Pankaj Lagu"
+  },
+  "homepage": "https://github.com/krixi-tech/skill-guardian",
+  "repository": "https://github.com/krixi-tech/skill-guardian",
+  "license": "MIT",
+  "keywords": [
+    "security",
+    "supply-chain",
+    "skills",
+    "mcp",
+    "audit",
+    "leaderboardcoup",
+    "skillspector"
+  ]
+}
