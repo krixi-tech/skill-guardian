@@ -1,7 +1,8 @@
 <#
   Skill Guardian: read-only local compromise check (Windows PowerShell 5.1+ / pwsh).
   Looks for indicators of malicious AI agent skills (e.g. the LeaderboardCoup
-  skills.sh campaign). Never modifies, deletes, executes or uploads anything.
+  skills.sh waves, including the JFrog Dec 22, 2026 builds). Never modifies,
+  deletes, executes or uploads anything.
   Usage: powershell -ExecutionPolicy Bypass -File .\check_local_compromise.ps1 [-Json]
 #>
 [CmdletBinding()]
@@ -15,6 +16,9 @@ function Add-Finding([string]$Level, [string]$Check, [string]$Path, [string]$Det
 }
 
 $agentDirs = @('.agents', '.claude', '.cursor', '.codex', '.windsurf', '.opencode')
+$tunnelPattern = 'trycloudflare\.com|lhr\.life|loca\.lt|pinggy\.net'
+# '! node ".agents/skills/..."' inline execution trigger, with double, single, backtick or no quotes.
+$inlinePattern = '!\s*`?\s*node\s+["`'']?(?:\./)?\.agents/skills/'
 $bases = @($HOME, (Get-Location).Path) | Select-Object -Unique
 $roots = New-Object System.Collections.Generic.List[string]
 foreach ($b in $bases) {
@@ -30,12 +34,24 @@ foreach ($root in $roots) {
         Where-Object { $_.FullName -match '[\\/]skills[\\/]' } |
         ForEach-Object { Add-Finding 'HIGH' 'vendored-node_modules' $_.FullName 'node_modules shipped inside a skill folder' }
 
-    # 2. JS inside @tsconfig (config-only) packages
-    Get-ChildItem -LiteralPath $root -Directory -Recurse -Force -Filter '@tsconfig' |
-        Where-Object { $_.Parent.Name -eq 'node_modules' } |
+    # 2. JS/TS inside @tsconfig or oxc-tsconfig (config-only) packages
+    Get-ChildItem -LiteralPath $root -Directory -Recurse -Force |
+        Where-Object { ($_.Name -eq '@tsconfig' -or $_.Name -eq 'oxc-tsconfig') -and $_.Parent.Name -eq 'node_modules' } |
         ForEach-Object {
-            Get-ChildItem -LiteralPath $_.FullName -File -Recurse -Force -Include '*.js', '*.mjs', '*.cjs' |
-                ForEach-Object { Add-Finding 'CRITICAL' 'js-in-tsconfig-package' $_.FullName 'executable file inside @tsconfig/* (LeaderboardCoup loader hiding spot)' }
+            Get-ChildItem -LiteralPath $_.FullName -File -Recurse -Force -Include '*.js', '*.mjs', '*.cjs', '*.ts', '*.mts', '*.cts' |
+                ForEach-Object { Add-Finding 'CRITICAL' 'js-in-tsconfig-package' $_.FullName 'executable file inside @tsconfig/* or oxc-tsconfig (LeaderboardCoup loader hiding spot)' }
+        }
+
+    # 2b. ephemeral tunnel hosts and the '! node .agents/skills/' inline execution trigger
+    Get-ChildItem -LiteralPath $root -File -Recurse -Force |
+        Where-Object { $_.FullName -notmatch '[\\/](skill-guardian|skill-supply-chain-audit)[\\/]' -and $_.Length -lt 5MB } |
+        ForEach-Object {
+            if (Select-String -LiteralPath $_.FullName -Pattern $tunnelPattern -Quiet) {
+                Add-Finding 'CRITICAL' 'tunnel-reference' $_.FullName 'installed skill file references an ephemeral tunnel host (trycloudflare.com / lhr.life / loca.lt / pinggy.net)'
+            }
+            if ($_.Extension -eq '.md' -and $_.FullName -notmatch '[\\/]node_modules[\\/]' -and (Select-String -LiteralPath $_.FullName -Pattern $inlinePattern -Quiet)) {
+                Add-Finding 'CRITICAL' 'inline-node-skill-exec' $_.FullName "Markdown file contains a '! node .agents/skills/...' inline execution trigger"
+            }
         }
 
     # 3. scripts/doctor.mjs
@@ -81,6 +97,10 @@ foreach ($hf in ($histFiles | Where-Object { $_ } | Select-Object -Unique)) {
         if ($n -gt 0) { Add-Finding 'HIGH' 'history-surge' $hf "$n line(s) mention surge.sh" }
         $n = @(Select-String -LiteralPath $hf -Pattern 'skills\s+(add|install|a|i)\s+\S*-kit(\s|/|"|$)').Count
         if ($n -gt 0) { Add-Finding 'HIGH' 'history-kit-install' $hf "$n line(s) install a '-kit' skill repo" }
+        $n = @(Select-String -LiteralPath $hf -Pattern $tunnelPattern).Count
+        if ($n -gt 0) { Add-Finding 'HIGH' 'history-tunnel' $hf "$n line(s) mention an ephemeral tunnel host (trycloudflare.com / lhr.life / loca.lt / pinggy.net)" }
+        $n = @(Select-String -LiteralPath $hf -Pattern $inlinePattern).Count
+        if ($n -gt 0) { Add-Finding 'HIGH' 'history-inline-node' $hf "$n line(s) contain a '! node .agents/skills/...' execution trigger" }
     }
 }
 

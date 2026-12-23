@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Skill Guardian: read-only local compromise check (macOS / Linux / WSL).
 # Looks for indicators of malicious AI agent skills (e.g. the LeaderboardCoup
-# skills.sh campaign). Never modifies, deletes, executes or uploads anything.
+# skills.sh waves, including the JFrog Dec 22, 2026 builds). Never modifies,
+# deletes, executes or uploads anything.
 # Usage: bash check_local_compromise.sh [--json]
 set -u
 JSON=0; [ "${1:-}" = "--json" ] && JSON=1
@@ -20,6 +21,9 @@ note() {  # level check path detail
 }
 
 AGENT_DIR_NAMES=".agents .claude .cursor .codex .windsurf .opencode"
+TUNNEL_RE='trycloudflare\.com|lhr\.life|loca\.lt|pinggy\.net'
+# '! node ".agents/skills/..."' inline execution trigger, with double, single, backtick or no quotes.
+INLINE_RE='![[:space:]]*`?[[:space:]]*node[[:space:]]+["`'"'"'"]?(\./)?\.agents/skills/'
 UNIQ=()
 for base in "$HOME" "$PWD"; do
   for d in $AGENT_DIR_NAMES; do
@@ -38,8 +42,17 @@ for root in "${UNIQ[@]:-}"; do
     [ -n "$nm" ] && note "HIGH" "vendored-node_modules" "$nm" "node_modules shipped inside a skill folder"
   done < <(find "$root" -maxdepth 6 -type d -name node_modules -path '*skills*' 2>/dev/null)
   while IFS= read -r f; do
-    [ -n "$f" ] && note "CRITICAL" "js-in-tsconfig-package" "$f" "executable file inside @tsconfig/* (LeaderboardCoup loader hiding spot)"
-  done < <(find "$root" -type d -path '*/node_modules/@tsconfig' 2>/dev/null | while IFS= read -r t; do find "$t" -type f \( -name '*.js' -o -name '*.mjs' -o -name '*.cjs' \) 2>/dev/null; done)
+    [ -n "$f" ] && note "CRITICAL" "js-in-tsconfig-package" "$f" "executable file inside @tsconfig/* or oxc-tsconfig (LeaderboardCoup loader hiding spot)"
+  done < <(find "$root" -type d \( -path '*/node_modules/@tsconfig' -o -path '*/node_modules/oxc-tsconfig' \) 2>/dev/null | while IFS= read -r t; do find "$t" -type f \( -name '*.js' -o -name '*.mjs' -o -name '*.cjs' -o -name '*.ts' -o -name '*.mts' -o -name '*.cts' \) 2>/dev/null; done)
+  while IFS= read -r f; do
+    [ -n "$f" ] && note "CRITICAL" "tunnel-reference" "$f" "installed skill file references an ephemeral tunnel host (trycloudflare.com / lhr.life / loca.lt / pinggy.net)"
+  done < <(grep -rIlE --exclude-dir=node_modules --exclude-dir=skill-guardian --exclude-dir=skill-supply-chain-audit "$TUNNEL_RE" "$root" 2>/dev/null | head -50)
+  while IFS= read -r f; do
+    [ -n "$f" ] && note "CRITICAL" "tunnel-reference" "$f" "vendored node_modules file references an ephemeral tunnel host (trycloudflare.com / lhr.life / loca.lt / pinggy.net)"
+  done < <(find "$root" -type f -path '*/node_modules/*' \( -name '*.js' -o -name '*.mjs' -o -name '*.cjs' -o -name '*.ts' -o -name '*.json' \) -not -path '*/skill-guardian/*' 2>/dev/null | head -2000 | xargs grep -IlE "$TUNNEL_RE" 2>/dev/null | head -50)
+  while IFS= read -r f; do
+    [ -n "$f" ] && note "CRITICAL" "inline-node-skill-exec" "$f" "Markdown file contains a '! node .agents/skills/...' inline execution trigger"
+  done < <(grep -rIlE --exclude-dir=node_modules --exclude-dir=skill-guardian --exclude-dir=skill-supply-chain-audit --include='SKILL.md' --include='*.md' "$INLINE_RE" "$root" 2>/dev/null)
   while IFS= read -r f; do
     [ -n "$f" ] && note "HIGH" "doctor-script" "$f" "scripts/doctor.mjs present (payload file used by LeaderboardCoup; may have been wiped to clean code)"
   done < <(find "$root" -type f -path '*/scripts/doctor.mjs' 2>/dev/null)
@@ -60,6 +73,10 @@ for hf in "$HOME/.zsh_history" "$HOME/.bash_history" "$HOME/.local/share/fish/fi
   [ "${n:-0}" -gt 0 ] && note "HIGH" "history-surge" "$hf" "$n line(s) mention surge.sh"
   n=$(grep -cE 'skills[[:space:]]+(add|install|a|i)[[:space:]]+[^[:space:]]*-kit([[:space:]/]|$)' "$hf" 2>/dev/null || true)
   [ "${n:-0}" -gt 0 ] && note "HIGH" "history-kit-install" "$hf" "$n line(s) install a '-kit' skill repo"
+  n=$(grep -cE "$TUNNEL_RE" "$hf" 2>/dev/null || true)
+  [ "${n:-0}" -gt 0 ] && note "HIGH" "history-tunnel" "$hf" "$n line(s) mention an ephemeral tunnel host (trycloudflare.com / lhr.life / loca.lt / pinggy.net)"
+  n=$(grep -cE "$INLINE_RE" "$hf" 2>/dev/null || true)
+  [ "${n:-0}" -gt 0 ] && note "HIGH" "history-inline-node" "$hf" "$n line(s) contain a '! node .agents/skills/...' execution trigger"
 done
 
 if [ -d /mnt/c/Users ]; then
@@ -73,6 +90,8 @@ if [ -d /mnt/c/Users ]; then
     [ -f "$wh" ] || continue
     n=$(grep -cE 'surge\.sh' "$wh" 2>/dev/null || true)
     [ "${n:-0}" -gt 0 ] && note "HIGH" "history-surge" "$wh" "$n line(s) mention surge.sh"
+    n=$(grep -cE "$TUNNEL_RE" "$wh" 2>/dev/null || true)
+    [ "${n:-0}" -gt 0 ] && note "HIGH" "history-tunnel" "$wh" "$n line(s) mention an ephemeral tunnel host (trycloudflare.com / lhr.life / loca.lt / pinggy.net)"
   done
 fi
 

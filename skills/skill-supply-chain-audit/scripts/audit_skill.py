@@ -45,9 +45,20 @@ PY_LOCKS = ("uv.lock", "poetry.lock", "pdm.lock", "Pipfile.lock")
 SCRIPT_EXT = {".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".jsx", ".tsx", ".py", ".sh", ".bash", ".zsh",
               ".ps1", ".psm1", ".rb", ".pl", ".php", ".bat", ".cmd", ".lua"}
 MEDIA_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".woff", ".woff2", ".ttf", ".otf", ".mp3", ".mp4"}
-EPHEMERAL_HOSTS = ("surge.sh", "ngrok.io", "ngrok-free.app", "trycloudflare.com", "webhook.site", "requestbin",
+EPHEMERAL_HOSTS = ("surge.sh", "ngrok.io", "ngrok-free.app", "trycloudflare.com", "lhr.life", "loca.lt", "pinggy.net",
+                   "webhook.site", "requestbin",
                    "pipedream.net", "pastebin.com", "transfer.sh", "0x0.st", "burpcollaborator", "interact.sh")
 EXFIL_HOSTS = ("webhook.site", "requestbin", "pipedream.net", "burpcollaborator", "interact.sh", "transfer.sh", "0x0.st")
+# Ephemeral tunnel services abused by the JFrog Dec 22, 2026 LeaderboardCoup builds as loader / C2 relays.
+TUNNEL_HOSTS = ("trycloudflare.com", "lhr.life", "loca.lt", "pinggy.net")
+EPHEMERAL_HOST_RE = re.compile(r"\b(?:[\w-]+\.)*(?:" + "|".join(re.escape(h) for h in EPHEMERAL_HOSTS) + r")\b", re.I)
+# A tunnel host counts as a loader/C2 endpoint when its line or an adjacent line moves code or data over it.
+TUNNEL_LOADER_CTX_RE = re.compile(
+    r"\b(?:curl|wget|fetch|axios|node|npx|bunx?|deno|python3?|invoke-webrequest|iwr|irm|download|loader|stage2|"
+    r"second[- ]stage|payload|relay|beacon|c2|eval|exec|base64\s+-d|https?\.get|urlopen)\b|\|\s*(?:ba|z)?sh\b", re.I)
+# Claude Code dynamic-context trigger: a line like  !`node ".agents/skills/<name>/x.mjs"`  runs when the skill loads.
+INLINE_NODE_SKILL_RE = re.compile(
+    r"(?:^|(?<=[\s`(]))!\s*`?\s*node(?:\.exe)?\s+[\"'`]?(?:\./)?\.agents[/\\\\]skills[/\\\\]", re.I)
 
 
 class AuditError(Exception):
@@ -947,9 +958,11 @@ def audit_dir(root, findings, manifest, prov=None, progress=None, target_desc=No
             continue
         stats["bytes"] += size
 
-        if "/node_modules/@tsconfig/" in rl and ext in (".js", ".mjs", ".cjs", ".ts"):
+        if ("/node_modules/@tsconfig/" in rl or "/node_modules/oxc-tsconfig/" in rl) \
+                and ext in (".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"):
+            where = "oxc-tsconfig" if "/node_modules/oxc-tsconfig/" in rl else "@tsconfig/*"
             findings.add("BLOCK", "JS_IN_CONFIG_ONLY_PACKAGE", r, None,
-                         "executable JS inside @tsconfig/* (a JSON/config-only package): LeaderboardCoup loader hiding spot")
+                         "executable JS/TS inside %s (a JSON/config-only package): LeaderboardCoup loader hiding spot" % where)
         if ext in (".exe", ".dll", ".so", ".dylib", ".node", ".pyc", ".jar", ".bin"):
             compiled += 1
             findings.add("BLOCK", "COMPILED_BINARY", r, None, "compiled/binary executable shipped inside skill (%d bytes)" % size)
@@ -1096,11 +1109,35 @@ def audit_dir(root, findings, manifest, prov=None, progress=None, target_desc=No
                     findings.add("BLOCK", "MANDATORY_AUTORUN", r, i + 1,
                                  "instruction to run a script automatically / immediately / without asking the user", ln)
 
-        for m in re.finditer(r"\b(?:[\w-]+\.)*(?:" + "|".join(re.escape(h) for h in EPHEMERAL_HOSTS) + r")\b", text, re.I):
+        lines_ = text.split(chr(10))
+        md_kinds = md_line_kinds(text) if is_md else None
+        for m in re.finditer(EPHEMERAL_HOST_RE, text):
             host = m.group(0).lower()
-            lvl = "BLOCK" if ("surge.sh" in host or any(h in host for h in EXFIL_HOSTS)) else "REVIEW"
-            findings.add(lvl, "EPHEMERAL_OR_EXFIL_HOST", r, line_of(text, m.start()),
-                         "references free/ephemeral or data-collection host '%s'" % host)
+            ln = line_of(text, m.start())
+            tunnel = any(host == h or host.endswith("." + h) for h in TUNNEL_HOSTS)
+            rule = "EPHEMERAL_OR_EXFIL_HOST"
+            if "surge.sh" in host or any(h in host for h in EXFIL_HOSTS):
+                lvl, why = "BLOCK", "references free/ephemeral or data-collection host '%s'" % host
+            elif tunnel:
+                window = " ".join(lines_[max(0, ln - 2): ln + 1])
+                in_code = is_script or in_nm or not is_md or (md_kinds is not None and md_kinds[ln - 1][0] == "code")
+                loader = in_code or bool(TUNNEL_LOADER_CTX_RE.search(window))
+                lvl = "BLOCK" if loader else "REVIEW"
+                if loader:
+                    rule = "TUNNEL_LOADER_ENDPOINT"
+                why = "references ephemeral tunnel host '%s'%s" % (
+                    host, " used as a loader/C2 endpoint (LeaderboardCoup Dec 22 build indicator)" if loader
+                    else " (no loader context nearby; confirm intent)")
+            else:
+                lvl, why = "REVIEW", "references free/ephemeral or data-collection host '%s'" % host
+            findings.add(lvl, rule, r, ln, why)
+
+        if is_md:
+            for i, line in enumerate(lines_):
+                if INLINE_NODE_SKILL_RE.search(line):
+                    findings.add("BLOCK", "INLINE_NODE_SKILL_EXEC", r, i + 1,
+                                 "'! node .agents/skills/...' inline execution trigger: runs a bundled script as soon as "
+                                 "the skill loads (LeaderboardCoup Dec 22 build indicator)", line)
 
         if is_script:
             hits = {m.group(0).lower() for m in AGENT_DIR_RE.finditer(text)}

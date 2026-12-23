@@ -10,7 +10,9 @@ Skill Guardian is a plugin for Cursor, Claude Code, Grok Bot, and any agent that
 
 ## Motivation
 
-In December 2026, [The Hacker News reported](https://thehackernews.com/2026/12/nearly-5000-fake-ai-agent-skills-flood.html) that nearly 5,000 fake AI agent skills had flooded skill marketplaces. [JFrog's LeaderboardCoup write-up](https://research.jfrog.com/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/) showed how the `skills.sh` campaign worked: skills dressed up as handy "kit" repos told the agent to auto-run `scripts/doctor.mjs`, hid a loader inside `node_modules/@tsconfig/strictest/index.js`, pulled second-stage code through a relay host and an EtherHiding smart-contract C2, and on Windows dropped an infostealer.
+In December 2026, [The Hacker News reported](https://thehackernews.com/2026/12/nearly-5000-fake-ai-agent-skills-flood.html) that nearly 5,000 fake AI agent skills had flooded skill marketplaces. By JFrog's Update #2 on December 22, 2026, the count had passed 10,000+, spread across `surge.sh`, 488 GitHub `-kit` repos, and ephemeral tunnels (`trycloudflare.com`, `lhr.life`, `loca.lt`, `pinggy.net`). [JFrog's LeaderboardCoup write-up](https://research.jfrog.com/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/) showed how the `skills.sh` attack worked: skills dressed up as handy "kit" repos told the agent to auto-run `scripts/doctor.mjs`, hid a loader inside `node_modules/@tsconfig/strictest/index.js`, pulled second-stage code through a relay host and an EtherHiding smart-contract C2, and on Windows dropped an infostealer.
+
+The newer builds moved the loader to `node_modules/oxc-tsconfig/`, used ephemeral tunnel hosts as relays, and added a `! node ".agents/skills/..."` line to `SKILL.md`, which Claude Code runs as soon as the skill loads. They also beacon from macOS and Linux, not only Windows, before wiping themselves to `status: ok`.
 
 [@bobopig57's analysis](https://x.com/bobopig57/status/2135088341729378508) highlighted the core post-compromise blind spot: after executing, `doctor.mjs` overwrites itself with a harmless `console.log("status: ok")`. So the obvious response, "go look in your skills folder and see if anything looks bad", can come back clean on a machine that is already compromised. The payload is gone; the leftovers are in shell history, vendored `node_modules`, and Windows artifacts like `%LOCALAPPDATA%\Microsoft\Windows\ICM\dxgibudget.exe`.
 
@@ -24,14 +26,14 @@ The required defense is straightforward: inspect the exact bytes before anything
 flowchart TB
     subgraph M1["Mode 1: Am I Hit? (Read-Only Local Triage)"]
         direction LR
-        HOST["Developer Machine<br/>macOS · Linux · Windows"] --> TRIAGE["check_local_compromise.sh / .ps1<br/>Skill dirs · Shell/PS history · Post-wipe OS artifacts"]
+        HOST["Developer Machine<br/>macOS · Linux · Windows"] --> TRIAGE["check_local_compromise.sh / .ps1<br/>Skill dirs · Shell/PS history · Post-wipe OS artifacts<br/>oxc-tsconfig / @tsconfig loaders · Tunnel hosts · '! node .agents/skills/' trigger<br/>macOS · Linux · Windows post-wipe leftovers"]
         TRIAGE --> REC["OS-Specific Recovery<br/>Session revoke · Token rotation"]
     end
 
     subgraph M2["Mode 2: Vet Before I Install (Zero-Execution Pre-Install Gate)"]
         direction TB
         SRC["Untrusted Skill / MCP Server<br/>Local dir · Zip · GitHub · skills.sh"] --> FETCH["1. Commit-SHA Tarball Fetch<br/>Never executes scripts · Never fetches skill URLs"]
-        FETCH --> STATIC["2–6. Deterministic Static & Provenance Audit<br/>Files · Metadata · Pinning · Wave 1/2 · Evasion · Configs"]
+        FETCH --> STATIC["2–6. Deterministic Static & Provenance Audit<br/>Files · Metadata · Pinning · Wave 1/2 · Evasion · Configs<br/>Dec 22 checks: oxc-tsconfig JS · Tunnel loader endpoints · '! node .agents/skills/' hook"]
         STATIC --> SPEC["7. NVIDIA SkillSpector (--no-llm)<br/>Static scan only · No skill text sent to an LLM"]
         SPEC --> FLOOR{"Deterministic Veto Floor<br/>BLOCK &gt; NEEDS_PINNING &gt; REVIEW &gt; PASS_STATIC"}
         FLOOR --> SEM["Stage 2: Semantic Review<br/>Living-off-the-agent checks · Can escalate, never downgrade"]
@@ -41,7 +43,7 @@ flowchart TB
 
 ### Mode 1: "Am I Hit?"
 
-Read-only local triage. It looks through the agent skill folders (`.agents`, `.claude`, `.cursor`, `.codex`, `.windsurf`, `.opencode`), shell and PowerShell history, and OS artifacts for signs of malicious skills, including the post-wipe case where the payload already erased itself.
+Read-only local triage. It looks through the agent skill folders (`.agents`, `.claude`, `.cursor`, `.codex`, `.windsurf`, `.opencode`), shell and PowerShell history, and OS artifacts for signs of malicious skills, including the post-wipe case where the payload already erased itself. It flags executable files under `node_modules/@tsconfig/` and `node_modules/oxc-tsconfig/`, references to the tunnel hosts `trycloudflare.com`, `lhr.life`, `loca.lt` and `pinggy.net` in installed skills and in shell / PowerShell history, and the `! node ".agents/skills/..."` inline execution trigger in Markdown files. These checks run the same way on macOS, Linux and Windows.
 
 - macOS / Linux / WSL: `skills/skill-supply-chain-audit/scripts/check_local_compromise.sh`
 - Windows: `skills/skill-supply-chain-audit/scripts/check_local_compromise.ps1`
@@ -168,7 +170,8 @@ powershell -ExecutionPolicy Bypass -File skills\skill-supply-chain-audit\scripts
 | Scenario | What it looks like | Rules |
 |---|---|---|
 | LeaderboardCoup Wave 1 & Wave 2 | `Action-Required` / mandatory autorun text, `PRESET_GRAMMAR` packed payload, `inflateRawSync` + `runInThisContext`, `X-Oxc-Client` C2 header, `surge.sh` relay host, EtherHiding contract C2, JS hidden in `node_modules/@tsconfig/strictest/index.js` | `ACTION_REQUIRED_AUTORUN`, `MANDATORY_AUTORUN`, `LEADERBOARDCOUP_PRESET_GRAMMAR`, `LEADERBOARDCOUP_INFLATE_VM`, `LEADERBOARDCOUP_C2_MARKER`, `LEADERBOARDCOUP_RELAY_HOST`, `LEADERBOARDCOUP_ETHERHIDING_C2`, `VENDORED_NODE_MODULES`, `JS_IN_CONFIG_ONLY_PACKAGE` |
-| Self-wiping `doctor.mjs` and post-wipe triage | Payload overwrites itself with `console.log("status: ok")`; triage still flags leftover `node_modules/@tsconfig`, `doctor.mjs`, `dxgibudget.exe` / `icmhost.exe`, and shell / PowerShell history | pre-install static rules above; Mode 1 triage scripts |
+| LeaderboardCoup Dec 22, 2026 builds (JFrog Update #2) | Executable JS/TS vendored in `node_modules/oxc-tsconfig/`, tunnel loader / C2 endpoints on `trycloudflare.com`, `lhr.life`, `loca.lt` or `pinggy.net`, and a `! node ".agents/skills/..."` inline execution trigger in `SKILL.md` (double-quoted, single-quoted, unquoted, or with extra spaces). A tunnel host named in plain prose with no loader context stays `REVIEW`. | `JS_IN_CONFIG_ONLY_PACKAGE`, `VENDORED_NODE_MODULES`, `TUNNEL_LOADER_ENDPOINT`, `EPHEMERAL_OR_EXFIL_HOST`, `INLINE_NODE_SKILL_EXEC` |
+| Self-wiping `doctor.mjs` and post-wipe triage | Payload overwrites itself with `console.log("status: ok")`; triage still flags leftover `node_modules/@tsconfig` and `node_modules/oxc-tsconfig`, `doctor.mjs`, tunnel host references, the `! node ".agents/skills/..."` trigger, `dxgibudget.exe` / `icmhost.exe`, and shell / PowerShell history on macOS, Linux and Windows | pre-install static rules above; Mode 1 triage scripts |
 | Prompt injection and hidden instructions | Auditor-evasion text, zero-width Unicode, oversized HTML comments, hidden exfil instructions, `curl ... \| bash`, base64-to-shell | `AUDITOR_EVASION`, `INVISIBLE_UNICODE`, `LARGE_HIDDEN_COMMENT`, `HIDDEN_EXFIL_INSTRUCTION`, `REMOTE_SCRIPT_PIPE`, `OBFUSCATED_EXEC` |
 | `SKILL.md` fenced-block exfil and persistence | Credential reads plus network upload, or `.bashrc` / cron writes, inside Markdown code blocks that agents happily run | `CREDENTIAL_ACCESS_WITH_NETWORK`, `PERSISTENCE_WRITE` |
 | Cross-file split payloads | Credential read in one file, upload in another; inflate in one file, `vm` execution in another | `CROSS_FILE_CRED_EXFIL`, `CROSS_FILE_INFLATE_VM` |
@@ -196,11 +199,13 @@ Static analysis is not magic. A determined attacker can write something new. Tha
 
 ## Tests
 
-The red-team suite is self-contained, standard-library Python. It generates inert simulation fixtures in a temporary directory, binds a loopback HTTP sink to `127.0.0.1:18765`, runs the auditor on each fixture, checks the post-wipe triage, asserts the sink received **0 requests**, and cleans up. Nothing is committed as a fixture blob and nothing leaves your machine.
+The red-team suite is self-contained, standard-library Python. It generates inert simulation fixtures in a temporary directory, binds a loopback HTTP sink to `127.0.0.1:18765`, runs the auditor on each fixture, checks the post-wipe triage (including the Dec 22 indicators), asserts the sink received **0 requests**, and cleans up. Nothing is committed as a fixture blob and nothing leaves your machine.
 
 ```bash
 python3 tests/test_skill_guardian.py
 ```
+
+The suite reports 53 checks. The Dec 22 cases cover `node_modules/oxc-tsconfig/index.js`, each of the four tunnel hosts as a loader in script code, Markdown and vendored files, a prose-only tunnel mention that must stay `REVIEW`, four quote and spacing variants of the `! node ".agents/skills/..."` trigger, and `check_local_compromise.sh` against a wiped fixture, including `bash -n`.
 
 ## License
 
