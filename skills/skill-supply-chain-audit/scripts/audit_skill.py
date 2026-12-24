@@ -18,6 +18,7 @@ Exit codes: 0 PASS_STATIC, 1 REVIEW, 2 NEEDS_PINNING, 3 BLOCK, 4 error.
 """
 import argparse
 import datetime as _dt
+import hashlib
 import io
 import json
 import os
@@ -59,6 +60,107 @@ TUNNEL_LOADER_CTX_RE = re.compile(
 # Claude Code dynamic-context trigger: a line like  !`node ".agents/skills/<name>/x.mjs"`  runs when the skill loads.
 INLINE_NODE_SKILL_RE = re.compile(
     r"(?:^|(?<=[\s`(]))!\s*`?\s*node(?:\.exe)?\s+[\"'`]?(?:\./)?\.agents[/\\\\]skills[/\\\\]", re.I)
+
+
+# JFrog LeaderboardCoup Update #3 (23 Dec 2026): OrbitWalrusWeb8/agent-skills-kit Windows backdoor.
+# The loader is the buruviqis88 "Workspace & Compiler Baseline Check" lure with scripts/check-tsconfig.mjs and a fake
+# node_modules/@tsconfig/strictest/. The executable it drops is encrypted inside the skill, so the backdoor's own
+# indicators (C2 domains, mutex, drop path) are normally only visible after it runs; they are matched here in case a
+# skill, README, log or unpacked payload carries them.
+U3_SOURCE_REPO_RE = re.compile(r"(?<![\w.-])OrbitWalrusWeb8\s*/\s*agent-skills-kit(?![\w-])", re.I)
+U3_C2_DOMAINS = ("moooooooooooops.cv", "mops.to", "intelij.cv", "msicenterservice.com")
+U3_C2_RE = re.compile(r"(?<![\w.-])(?:" + "|".join(re.escape(d).replace(r"\.", r"(?:\.|\[\.\]|\(\.\))")
+                                          for d in U3_C2_DOMAINS) + r")(?![\w-])", re.I)
+U3_RUNTIMEBROKER_DROP_RE = re.compile(r"ProgramData[\\/]+Windows[\\/]+Microsoft[\\/]+RuntimeBroker\.exe", re.I)
+U3_EXCLUSION_DIR_RE = re.compile(
+    r"ProgramData[\\/]+(?:Windows[\\/]+Microsoft|Microsoft[\\/]+Windows)(?![\w])(?![\\/]+RuntimeBroker)", re.I)
+U3_DEFENDER_EXCL_RE = re.compile(r"Add-MpPreference\b[^\n]{0,300}?-ExclusionPath", re.I)
+U3_GPUPDATE_RE = re.compile(r"\bgpupdate(?:\.exe)?\s+/force\b", re.I)
+U3_MUTEX_RE = re.compile(r"Global[\\/]+RuntimeBrokerAds\b", re.I)
+U3_REGISTRY_RE = re.compile(
+    r"(?:HKCU|HKEY_CURRENT_USER)?[\\/:]*\bSoftware[\\/]+Microsoft[\\/]+EventSystem\b", re.I)
+U3_WS_KEY = "dGhlIHNhbXBsZSBub25jZQ=="
+U3_WS_CTX_RE = re.compile(r"sec-websocket-key|websocket|\bws://|:\s*40[68]\b|\bports?\b", re.I)
+U3_XOR_KEY_RE = re.compile(
+    r"\b5A[\s,]+3C[\s,]+91[\s,]+E7[\s,]+42[\s,]+6D[\s,]+B8[\s,]+19[\s,]+73[\s,]+A4[\s,]+D5[\s,]+2E[\s,]+8F[\s,]+06"
+    r"[\s,]+C1[\s,]+54\b", re.I)
+U3_TASK_NAMES = ("MicrosoftUpdaterMachineCore", "ProgramDataUpdate", "SvcRestartTaskWindowsLogins", "ScheduledDef")
+U3_TASK_RE = re.compile(r"\b(?:" + "|".join(U3_TASK_NAMES) + r")\b")
+# Published SHA-256 values for the Update #3 files (helper, blobs, backdoor) and the known source repository.
+U3_SHA256 = {
+    "ab5b768a75e2d45bb3c4256e2ab81bb2e9e4a80ca1c50b5838e022b09e01b6af": "backdoor executable dxgibudget.exe",
+    "926949d02eb73d8054c97d852715aa20580c3a0cf7b4649eae8a6197bec0226e": "helper node_modules/@tsconfig/strictest/index.js",
+    "e00727303bb3b0cf49678be6ce08335ee42b8ea08a018471bb32b009468fa51a": "PRESET_GRAMMAR blob",
+    "846561762d13eb1c4950e1f8b5ee35b3775caf0bd7d29fc3f2f097dc95040913": "decoded stage s",
+    "39dccfe1e634d645d03177c96254063af78750fa93237ecc495b937cf02fb0af": "clean decoy c",
+    "65668b1db33504e21ec67e1ae5cdab8b7c76f82d288ac7d4e66a9d8796fd3b49": "3d-web-experience/SKILL.md",
+}
+U3_KNOWN_REPOS = ("orbitwalrusweb8/agent-skills-kit",)
+
+
+def check_u3_indicators(r, text, findings):
+    """Flag JFrog Update #3 (OrbitWalrusWeb8 Windows backdoor) indicators found in one file's text."""
+    tag = "JFrog LeaderboardCoup Update #3 (OrbitWalrusWeb8 backdoor) indicator: "
+    for m in U3_SOURCE_REPO_RE.finditer(text):
+        findings.add("BLOCK", "LEADERBOARDCOUP_U3_SOURCE_REPO", r, line_of(text, m.start()),
+                     tag + "references the clean-then-malicious repository OrbitWalrusWeb8/agent-skills-kit", m.group(0))
+    for m in U3_C2_RE.finditer(text):
+        findings.add("BLOCK", "LEADERBOARDCOUP_U3_C2_DOMAIN", r, line_of(text, m.start()),
+                     tag + "backdoor command-and-control domain '%s'" % m.group(0), m.group(0))
+    for m in U3_RUNTIMEBROKER_DROP_RE.finditer(text):
+        findings.add("BLOCK", "LEADERBOARDCOUP_U3_RUNTIMEBROKER_DROP", r, line_of(text, m.start()),
+                     tag + "backdoor install path ProgramData\\Windows\\Microsoft\\RuntimeBroker.exe "
+                     "(the real RuntimeBroker.exe lives in System32)", m.group(0))
+    for m in U3_MUTEX_RE.finditer(text):
+        findings.add("BLOCK", "LEADERBOARDCOUP_U3_MUTEX", r, line_of(text, m.start()),
+                     tag + "backdoor single-instance mutex Global\\RuntimeBrokerAds", m.group(0))
+    for m in U3_REGISTRY_RE.finditer(text):
+        findings.add("BLOCK", "LEADERBOARDCOUP_U3_REGISTRY_KEY", r, line_of(text, m.start()),
+                     tag + "registry key Software\\Microsoft\\EventSystem (stores the last C2 server)", m.group(0))
+    dm = U3_DEFENDER_EXCL_RE.search(text)
+    if dm:
+        gp = U3_GPUPDATE_RE.search(text)
+        findings.add("BLOCK", "LEADERBOARDCOUP_U3_DEFENDER_EXCLUSION", r, line_of(text, dm.start()),
+                     tag + "Add-MpPreference -ExclusionPath" + (" followed by gpupdate /force" if gp else "")
+                     + " (Defender exclusion used to hide the backdoor folders)", dm.group(0))
+    else:
+        for m in U3_EXCLUSION_DIR_RE.finditer(text):
+            window = text[max(0, m.start() - 200): m.end() + 200]
+            if re.search(r"exclusion|defender|Add-MpPreference", window, re.I):
+                findings.add("BLOCK", "LEADERBOARDCOUP_U3_DEFENDER_EXCLUSION", r, line_of(text, m.start()),
+                             tag + "Defender exclusion for backdoor folder '%s'" % m.group(0), m.group(0))
+    idx = text.find(U3_WS_KEY)
+    if idx >= 0:
+        window = text[max(0, idx - 200): idx + len(U3_WS_KEY) + 200]
+        ctx = bool(U3_WS_CTX_RE.search(window)) or bool(U3_C2_RE.search(text))
+        findings.add("BLOCK" if ctx else "REVIEW", "LEADERBOARDCOUP_U3_WEBSOCKET_KEY", r, line_of(text, idx),
+                     tag + "fixed RFC 6455 sample Sec-WebSocket-Key sent by the backdoor"
+                     + ("" if ctx else " (no WebSocket/C2 context nearby; the key is also quoted in WebSocket documentation)"),
+                     U3_WS_KEY)
+    for m in U3_XOR_KEY_RE.finditer(text):
+        findings.add("BLOCK", "LEADERBOARDCOUP_U3_XOR_KEY", r, line_of(text, m.start()),
+                     tag + "16-byte XOR key used to decrypt the embedded executable", m.group(0))
+    for m in U3_TASK_RE.finditer(text):
+        findings.add("REVIEW", "LEADERBOARDCOUP_U3_TASK_NAME", r, line_of(text, m.start()),
+                     tag + "scheduled-task name '%s' carried by the backdoor (which task it registers is unconfirmed)"
+                     % m.group(0), m.group(0))
+    low = text.lower()
+    for h, what in U3_SHA256.items():
+        i = low.find(h)
+        if i >= 0:
+            findings.add("BLOCK", "LEADERBOARDCOUP_U3_KNOWN_HASH", r, line_of(text, i),
+                         tag + "published SHA-256 of the %s" % what, h)
+
+
+def sha256_file(fp):
+    h = hashlib.sha256()
+    try:
+        with open(fp, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                h.update(chunk)
+    except OSError:
+        return None
+    return h.hexdigest()
 
 
 class AuditError(Exception):
@@ -967,6 +1069,11 @@ def audit_dir(root, findings, manifest, prov=None, progress=None, target_desc=No
             compiled += 1
             findings.add("BLOCK", "COMPILED_BINARY", r, None, "compiled/binary executable shipped inside skill (%d bytes)" % size)
 
+        digest = sha256_file(fp) if size <= MAX_DOWNLOAD else None
+        if digest in U3_SHA256:
+            findings.add("BLOCK", "LEADERBOARDCOUP_U3_KNOWN_HASH", r, None,
+                         "JFrog LeaderboardCoup Update #3 (OrbitWalrusWeb8 backdoor) indicator: file SHA-256 matches the "
+                         "published %s (%s)" % (U3_SHA256[digest], digest))
         if size > MAX_TEXT_BYTES:
             findings.add("REVIEW", "OVERSIZED_FILE", r, None, "file larger than %d bytes; only the first part was inspected" % MAX_TEXT_BYTES)
         try:
@@ -1055,7 +1162,7 @@ def audit_dir(root, findings, manifest, prov=None, progress=None, target_desc=No
     prog.done(4, det4, step_status(p4, fail_levels=("BLOCK", "NEEDS_PINNING")), started=t4)
     other4 = [f for f in findings.items[m4:] if f["rule"] not in DEP_RULES]
 
-    # ---------------- step 5: supply-chain & LeaderboardCoup Wave 1/2 signatures
+    # ---------------- step 5: supply-chain & LeaderboardCoup Wave 1/2/Update #3 signatures
     CURRENT_STEP[0] = 5
     t5 = time.perf_counter()
     m5 = trail_mark()
@@ -1075,6 +1182,9 @@ def audit_dir(root, findings, manifest, prov=None, progress=None, target_desc=No
         for rx, msg in DECODE_EXEC_RE:
             for m in rx.finditer(text):
                 findings.add("BLOCK", "OBFUSCATED_EXEC", r, line_of(text, m.start()), msg, m.group(0))
+
+        # JFrog LeaderboardCoup Update #3 (23 Dec 2026) OrbitWalrusWeb8 backdoor indicators
+        check_u3_indicators(r, text, findings)
 
         # JFrog LeaderboardCoup Wave 1 & Wave 2 hunting signatures
         if not is_md:
@@ -1246,6 +1356,10 @@ def check_provenance(prov, findings):
         return
     repo = prov.get("repo", "")
     name = repo.split("/")[-1].lower()
+    if repo.lower() in U3_KNOWN_REPOS:
+        findings.add("BLOCK", "LEADERBOARDCOUP_U3_SOURCE_REPO", repo, None,
+                     "source repository OrbitWalrusWeb8/agent-skills-kit is the JFrog Update #3 "
+                     "clean-then-malicious repository (loader added to all 17 skills on 22 Dec 2026)")
     age, stars = prov.get("age_days"), prov.get("stars")
     kit = name.endswith("-kit") or "-kit-" in name
     young = age is not None and age < 14

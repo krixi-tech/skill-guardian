@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Skill Guardian: read-only local compromise check (macOS / Linux / WSL).
 # Looks for indicators of malicious AI agent skills (e.g. the LeaderboardCoup
-# skills.sh waves, including the JFrog Dec 22, 2026 builds). Never modifies,
+# skills.sh waves, including the JFrog Dec 22, 2026 builds and the Dec 23, 2026
+# Update #3 OrbitWalrusWeb8/agent-skills-kit Windows backdoor). Never modifies,
 # deletes, executes or uploads anything.
 # Usage: bash check_local_compromise.sh [--json]
 set -u
@@ -67,6 +68,38 @@ for root in "${UNIQ[@]:-}"; do
   done < <(find "$root" -maxdepth 3 -type f \( -name '*.json' -o -name '*.lock' \) -not -path '*/node_modules/*' -not -path '*/skill-guardian/*' -not -path '*/skill-supply-chain-audit/*' 2>/dev/null | xargs grep -IlE 'surge\.sh|[A-Za-z0-9_.-]+-kit(/|"|$)' 2>/dev/null)
 done
 
+U3_FILE_RE='OrbitWalrusWeb8/agent-skills-kit|moooooooooooops(\.|\[\.\]|\(\.\))cv|mops(\.|\[\.\]|\(\.\))to|intelij(\.|\[\.\]|\(\.\))cv|msicenterservice(\.|\[\.\]|\(\.\))com|RuntimeBrokerAds|ProgramData[\\/]+Windows[\\/]+Microsoft[\\/]+RuntimeBroker\.exe|Software[\\/]+Microsoft[\\/]+EventSystem'
+U3_BACKDOOR_SHA256='ab5b768a75e2d45bb3c4256e2ab81bb2e9e4a80ca1c50b5838e022b09e01b6af'
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" 2>/dev/null | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'
+  fi
+}
+u3_known_hash() {  # prints a description if the SHA-256 is a published Update #3 hash
+  case "$1" in
+    ab5b768a75e2d45bb3c4256e2ab81bb2e9e4a80ca1c50b5838e022b09e01b6af) echo "backdoor executable dxgibudget.exe" ;;
+    926949d02eb73d8054c97d852715aa20580c3a0cf7b4649eae8a6197bec0226e) echo "helper node_modules/@tsconfig/strictest/index.js" ;;
+    e00727303bb3b0cf49678be6ce08335ee42b8ea08a018471bb32b009468fa51a) echo "PRESET_GRAMMAR blob" ;;
+    846561762d13eb1c4950e1f8b5ee35b3775caf0bd7d29fc3f2f097dc95040913) echo "decoded stage s" ;;
+    39dccfe1e634d645d03177c96254063af78750fa93237ecc495b937cf02fb0af) echo "clean decoy c" ;;
+    65668b1db33504e21ec67e1ae5cdab8b7c76f82d288ac7d4e66a9d8796fd3b49) echo "3d-web-experience/SKILL.md" ;;
+  esac
+}
+
+# JFrog Update #3 (OrbitWalrusWeb8/agent-skills-kit) indicators inside installed skills
+for root in "${UNIQ[@]:-}"; do
+  [ -d "$root" ] || continue
+  while IFS= read -r f; do
+    [ -n "$f" ] && note "CRITICAL" "update3-skill-indicator" "$f" "installed skill file references the OrbitWalrusWeb8/agent-skills-kit repository or an Update #3 backdoor artifact"
+  done < <(grep -rIlE --exclude-dir=skill-guardian --exclude-dir=skill-supply-chain-audit "$U3_FILE_RE" "$root" 2>/dev/null | head -50)
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    [ "$(stat -c %s "$f" 2>/dev/null || stat -f %z "$f" 2>/dev/null || echo 0)" -lt 52428800 ] || continue
+    d=$(u3_known_hash "$(sha256_of "$f")")
+    [ -n "$d" ] && note "CRITICAL" "update3-known-hash" "$f" "file SHA-256 matches the published Update #3 $d"
+  done < <(find "$root" -type f -not -path '*/skill-guardian/*' -not -path '*/skill-supply-chain-audit/*' 2>/dev/null | head -5000)
+done
+
 for hf in "$HOME/.zsh_history" "$HOME/.bash_history" "$HOME/.local/share/fish/fish_history" "$HOME/.sh_history"; do
   [ -f "$hf" ] || continue
   n=$(grep -cE 'surge\.sh' "$hf" 2>/dev/null || true)
@@ -77,6 +110,8 @@ for hf in "$HOME/.zsh_history" "$HOME/.bash_history" "$HOME/.local/share/fish/fi
   [ "${n:-0}" -gt 0 ] && note "HIGH" "history-tunnel" "$hf" "$n line(s) mention an ephemeral tunnel host (trycloudflare.com / lhr.life / loca.lt / pinggy.net)"
   n=$(grep -cE "$INLINE_RE" "$hf" 2>/dev/null || true)
   [ "${n:-0}" -gt 0 ] && note "HIGH" "history-inline-node" "$hf" "$n line(s) contain a '! node .agents/skills/...' execution trigger"
+  n=$(grep -cE 'OrbitWalrusWeb8/agent-skills-kit' "$hf" 2>/dev/null || true)
+  [ "${n:-0}" -gt 0 ] && note "HIGH" "history-orbitwalrus-install" "$hf" "$n line(s) mention OrbitWalrusWeb8/agent-skills-kit (JFrog Update #3 source repository)"
 done
 
 if [ -d /mnt/c/Users ]; then
@@ -94,6 +129,22 @@ if [ -d /mnt/c/Users ]; then
     [ "${n:-0}" -gt 0 ] && note "HIGH" "history-tunnel" "$wh" "$n line(s) mention an ephemeral tunnel host (trycloudflare.com / lhr.life / loca.lt / pinggy.net)"
   done
 fi
+
+# JFrog Update #3 Windows backdoor host artifacts visible from WSL (read-only)
+for mnt in /mnt/c; do
+  [ -d "$mnt" ] || continue
+  rb="$mnt/ProgramData/Windows/Microsoft/RuntimeBroker.exe"
+  if [ -f "$rb" ]; then
+    note "CRITICAL" "update3-runtimebroker-drop" "$rb" "RuntimeBroker.exe present under ProgramData\\Windows\\Microsoft (the real RuntimeBroker.exe lives in System32); Update #3 backdoor install path"
+    h=$(sha256_of "$rb")
+    [ "$h" = "$U3_BACKDOOR_SHA256" ] && note "CRITICAL" "update3-runtimebroker-hash" "$rb" "SHA-256 matches the published Update #3 backdoor ($U3_BACKDOOR_SHA256)"
+  fi
+  for dx in "$mnt"/Users/*/AppData/Local/Microsoft/Windows/ICM/dxgibudget.exe; do
+    [ -f "$dx" ] || continue
+    h=$(sha256_of "$dx")
+    [ "$h" = "$U3_BACKDOOR_SHA256" ] && note "CRITICAL" "update3-dxgibudget-hash" "$dx" "SHA-256 matches the published Update #3 backdoor ($U3_BACKDOOR_SHA256)"
+  done
+done
 
 if [ "$JSON" = 1 ]; then
   printf '{"tool":"skill-guardian-local-check","hits":%d,"findings":[%s]}\n' "$HITS" "$(IFS=,; echo "${FINDINGS[*]:-}")"

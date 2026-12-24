@@ -20,7 +20,7 @@ Follow the `skill-supply-chain-audit` skill in full (`skills/skill-supply-chain-
 ## Mode 1: "Am I Hit?"
 
 1. Run the read-only triage script for the user's OS when you have local access: `scripts/check_local_compromise.sh` on macOS/Linux/WSL, `scripts/check_local_compromise.ps1` on Windows. If you cannot run it, hand the user the script to run and ask them to paste the output.
-2. Remember that campaigns like LeaderboardCoup overwrite their own payload (`scripts/doctor.mjs`) with clean-looking code after running. A clean `doctor.mjs` proves nothing. Check shell and PowerShell history, vendored `node_modules/@tsconfig/*`, and Windows ICM artifacts (`%LOCALAPPDATA%\\Microsoft\\Windows\\ICM\\dxgibudget.exe`, `icmhost.exe`).
+2. Remember that campaigns like LeaderboardCoup overwrite their own payload (`scripts/doctor.mjs`) with clean-looking code after running. A clean `doctor.mjs` proves nothing. Check shell and PowerShell history, vendored `node_modules/@tsconfig/*`, and Windows ICM artifacts (`%LOCALAPPDATA%\\Microsoft\\Windows\\ICM\\dxgibudget.exe`, `icmhost.exe`). For the JFrog Update #3 backdoor, also check `C:\\ProgramData\\Windows\\Microsoft\\RuntimeBroker.exe`, the `Global\\RuntimeBrokerAds` mutex, `HKCU\\Software\\Microsoft\\EventSystem`, and Defender exclusions for the backdoor folders.
 3. Give OS-specific recovery. On Windows or WSL with a mounted `C:` drive, treat browser sessions, wallets, and tokens as stolen if hit: revoke sessions from a clean device, move wallets to new seeds, rotate tokens, and wipe/reinstall. On macOS/Linux, remove the offending skills and rotate exposed tokens.
 
 ## Mode 2: "Vet Before I Install"
